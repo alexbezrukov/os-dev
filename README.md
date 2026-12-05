@@ -1,21 +1,14 @@
-# Код серии о разработке ОС на Rust
+# Разработка ОС на Rust
 
-Учебный проект для x86-64 с загрузкой только через UEFI.
+Код серии о создании учебной ОС для x86-64 с загрузкой через UEFI.
+Репозиторий: [alexbezrukov/os-dev](https://github.com/alexbezrukov/os-dev).
 Каждой статье соответствует отдельная ветка с кодом.
-
-## Статья 00: окружение
-
-```sh
-git switch 00-environment
-```
-
-В этой ветке подготовлен запуск UEFI-прошивки в QEMU.
-Собственный загрузчик и ядро появятся в следующих главах.
 
 ## Требования
 
 - Linux x86-64; окружение подготовлено на Ubuntu 26.04.1 LTS.
-- Rust 1.94.1 через rustup, target `x86_64-unknown-uefi`.
+- Git и rustup.
+- Rust 1.94.1, target `x86_64-unknown-uefi`.
 - QEMU 10.2.1 с графическим интерфейсом.
 - Пакет OVMF `2025.11-3ubuntu7.4` с файлами
   `/usr/share/OVMF/OVMF_CODE_4M.fd` и `/usr/share/OVMF/OVMF_VARS_4M.fd`.
@@ -24,22 +17,38 @@ git switch 00-environment
 
 ```sh
 sudo apt-get update
-sudo apt-get install qemu-system-x86 qemu-system-gui ovmf=2025.11-3ubuntu7.4
+sudo apt-get install git curl ca-certificates qemu-system-x86 qemu-system-gui ovmf=2025.11-3ubuntu7.4
 ```
 
-Если rustup уже установлен, из корня репозитория:
+Rustup устанавливается по [официальной инструкции Rust](https://rust-lang.org/tools/install/).
+
+## Скачать код статьи 00
+
+В каталоге, где хотите хранить проект:
+
+```sh
+git clone https://github.com/alexbezrukov/os-dev.git
+cd os-dev
+git switch 00-environment
+```
+
+`git clone` скачивает репозиторий и создаёт каталог `os-dev`.
+`cd` открывает его, а `git switch` выбирает код подготовительной статьи.
+Далее команды выполняются из корня `os-dev`.
+
+В этой ветке подготовлен запуск UEFI-прошивки в QEMU.
+Собственный загрузчик и ядро появятся в следующих главах.
+
+## Подготовить Rust
 
 ```sh
 rustup toolchain install 1.94.1 --profile minimal --component rustfmt --target x86_64-unknown-uefi
 ```
 
-Инструкция по установке rustup: [официальный сайт Rust](https://rust-lang.org/tools/install/).
 Версия Rust закреплена в `rust-toolchain.toml`. Rust-пакетов и команды сборки
 в этой главе ещё нет.
 
 ## Запуск
-
-Из корня репозитория:
 
 ```sh
 ./run.sh
