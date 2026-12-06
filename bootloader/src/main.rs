@@ -17,7 +17,7 @@ use efi::{Handle, Status, SystemTable, INVALID_PARAMETER, SUCCESS};
 const MESSAGE: &[u8] = b"Hello, world!\r\nReturning to firmware in 5 seconds.\r\n";
 
 /// Прошивка передаёт дескриптор приложения и адрес системной таблицы UEFI.
-/// Безопасность: ненулевые указатели должны вести к доступным, выровненным
+/// Условия вызова: ненулевые указатели должны вести к доступным, выровненным
 /// таблицам и протоколам UEFI. Проверки ниже не доказывают доступность памяти.
 // Сохраняем имя точки входа для компоновщика; efiapi задаёт соглашение вызова UEFI.
 #[no_mangle]
@@ -37,7 +37,7 @@ pub unsafe extern "efiapi" fn efi_main(_handle: Handle, system: *mut SystemTable
         return INVALID_PARAMETER;
     }
 
-    // Копируем адреса интерфейсов, а не сами объекты, которыми владеет прошивка.
+    // Объекты интерфейсов принадлежат прошивке; получаем их адреса для вызовов.
     let output = (*system).output;
     let boot = (*system).boot;
     if output.is_null() || boot.is_null() {
@@ -55,7 +55,7 @@ pub unsafe extern "efiapi" fn efi_main(_handle: Handle, system: *mut SystemTable
     // Консоль читает u16 до первого нуля. Дополнительный элемент оставляем нулевым.
     let mut text = [0u16; MESSAGE.len() + 1];
     for (index, byte) in MESSAGE.iter().enumerate() {
-        // Разыменовываем ссылку на ASCII-байт и расширяем его код с 8 до 16 бит.
+        // Коды ASCII совпадают с кодами нужных нам 16-битных символов UEFI.
         text[index] = *byte as u16;
     }
 
@@ -69,7 +69,7 @@ pub unsafe extern "efiapi" fn efi_main(_handle: Handle, system: *mut SystemTable
 
     // Stall принимает микросекунды: 5 секунд = 5_000_000 микросекунд.
     // До возврата функции процессор занят задержкой. У Stall нет аргумента This.
-    // Выражение без точки с запятой возвращает её Status вызывающей нас прошивке.
+    // Возвращаем статус Stall прошивке, чтобы менеджер загрузки продолжил работу.
     ((*boot).stall)(5_000_000)
 }
 
