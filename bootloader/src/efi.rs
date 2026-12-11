@@ -9,6 +9,8 @@ use core::ffi::c_void;
 
 // Непрозрачный дескриптор: передаём прошивке, но не читаем данные по его адресу.
 pub type Handle = *mut c_void;
+// Событие также непрозрачно: только передаём его службам UEFI.
+pub type Event = *mut c_void;
 // В UEFI x64 код результата занимает столько же места, сколько адрес: 64 бита.
 pub type Status = usize;
 
@@ -18,6 +20,8 @@ pub const SUCCESS: Status = 0;
 pub const ERROR_BIT: Status = 1usize << 63;
 // Побитовое ИЛИ сохраняет старший бит и добавляет номер 2: неверный параметр.
 pub const INVALID_PARAMETER: Status = ERROR_BIT | 2;
+// Номер 6 со старшим битом ошибки: данных для чтения пока нет.
+pub const NOT_READY: Status = ERROR_BIT | 6;
 
 /// Общий заголовок таблиц UEFI, 24 байта. repr(C) сохраняет порядок и выравнивание.
 #[repr(C)]
@@ -38,13 +42,13 @@ pub struct SystemTable {
     pub revision: u32,            // 32: версия прошивки, не версия интерфейса в header.
     // repr(C) оставляет 4 байта выравнивания перед 8-байтовым console_in.
     pub console_in: Handle,       // 40: дескриптор устройства ввода.
-    pub input: Handle,            // 48: пока непрозрачный адрес протокола ввода.
+    pub input: *mut TextInput,    // 48: адрес протокола текстового ввода.
     pub console_out: Handle,      // 56: дескриптор консоли вывода.
     pub output: *mut TextOutput,  // 64: адрес её протокола; через него вызываем вывод.
     pub console_err: Handle,      // 72: дескриптор консоли сообщений об ошибках.
     pub error: Handle,            // 80: адрес её протокола, здесь не используем.
     pub runtime: Handle,          // 88: адрес служб времени работы ОС, пока не вызываем.
-    pub boot: *mut BootServices,  // 96: адрес таблицы загрузочных служб, включая Stall.
+    pub boot: *mut BootServices,  // 96: адрес таблицы загрузочных служб, включая ожидание и таймер.
     pub table_count: usize,       // 104: количество конфигурационных таблиц.
     pub tables: *const c_void,    // 112: адрес их массива, здесь не разбираем.
 }
@@ -59,7 +63,23 @@ pub struct TextOutput {
     pub output_string: unsafe extern "efiapi" fn(*mut Self, *const u16) -> Status,
 }
 
-/// Начало таблицы загрузочных служб до Stall включительно, всего 256 байт.
+/// Нажатие из очереди прошивки: два u16, выравнивание 2, всего 4 байта.
+#[repr(C)]
+pub struct InputKey {
+    pub scan_code: u16,    // 0: код специальной клавиши UEFI, например стрелки.
+    pub unicode_char: u16, // 2: 16-битный код символа, если у клавиши есть символ.
+}
+
+/// Протокол ввода: два адреса функций и событие, всего 24 байта, выравнивание 8.
+#[repr(C)]
+pub struct TextInput {
+    pub reset: usize, // 0: Reset не вызываем, сохраняя очередь уже набранных клавиш.
+    // 8: This указывает на протокол, второй аргумент на доступный для записи InputKey.
+    pub read_key_stroke: unsafe extern "efiapi" fn(*mut Self, *mut InputKey) -> Status,
+    pub wait_for_key: Event, // 16: событие готовности ввода, не адрес функции.
+}
+
+/// Начало таблицы загрузочных служб до SetWatchdogTimer, всего 264 байта.
 /// Невызываемые адреса функций храним как usize, сохраняя их 8-байтовые позиции.
 #[repr(C)]
 pub struct BootServices {
@@ -72,10 +92,16 @@ pub struct BootServices {
     pub get_memory_map: usize,
     pub allocate_pool: usize,
     pub free_pool: usize,
-    // Шесть адресов: создание события, таймер, ожидание, сигнал, закрытие, проверка.
-    // Это 6 * 8 = 48 байт в таблице прошивки, а не выделенные нами события.
-    pub events: [usize; 6],
-    // Сохраняем все позиции до Stall, даже если соответствующие службы не вызываем.
+    // Те же шесть 8-байтовых позиций, которые в главе 01 занимал массив events.
+    pub create_event: usize, // 80: создание события, здесь не вызываем.
+    pub set_timer: usize,    // 88: настройка события-таймера, здесь не вызываем.
+    // 96: число событий, адрес массива событий и адрес для записи индекса готового.
+    // Службе не нужен This. Она допустима на обычном уровне приложения UEFI.
+    pub wait_for_event: unsafe extern "efiapi" fn(usize, *mut Event, *mut usize) -> Status,
+    pub signal_event: usize, // 104: установка сигнала.
+    pub close_event: usize,  // 112: закрытие события.
+    pub check_event: usize,  // 120: проверка события.
+    // Сохраняем все позиции до SetWatchdogTimer, даже если соответствующие службы не вызываем.
     pub install_protocol: usize,
     pub reinstall_protocol: usize,
     pub uninstall_protocol: usize,
@@ -94,6 +120,9 @@ pub struct BootServices {
     // Смещение Stall: 24 байта заголовка + 28 позиций * 8 байт = 248 байт.
     // Единственный аргумент задаёт микросекунды; указатель This не передаётся.
     pub stall: unsafe extern "efiapi" fn(usize) -> Status,
+    // 256: таймаут в секундах, код причины, размер данных в байтах, адрес строки u16.
+    // Нулевой таймаут отключает сторожевой таймер; остальные параметры не используем.
+    pub watchdog: unsafe extern "efiapi" fn(usize, u64, usize, *const u16) -> Status,
 }
 
 // Проверяем при компиляции смещение поля, по которому читаем адрес загрузочных служб.
