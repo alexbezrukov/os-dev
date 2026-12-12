@@ -20,3 +20,7 @@ mkdir -p build/esp/EFI/BOOT
 # OVMF ищет приложение x86-64 по резервному пути EFI/BOOT/BOOTX64.EFI.
 # Менять файлы этого диска можно только при остановленной виртуальной машине.
 cp target/x86_64-unknown-uefi/release/bootloader.efi build/esp/EFI/BOOT/BOOTX64.EFI
+
+# Конфигурация лежит в корне тома; загрузчик открывает её по пути \BOOT.CFG.
+# Это отдельный файл диска, его содержимое не встраивается в EFI-приложение.
+cp BOOT.CFG build/esp/BOOT.CFG

@@ -22,6 +22,30 @@ pub const ERROR_BIT: Status = 1usize << 63;
 pub const INVALID_PARAMETER: Status = ERROR_BIT | 2;
 // Номер 6 со старшим битом ошибки: данных для чтения пока нет.
 pub const NOT_READY: Status = ERROR_BIT | 6;
+// Номер 4: размер файла не укладывается в выбранную нами границу.
+pub const BAD_BUFFER_SIZE: Status = ERROR_BIT | 4;
+// Номер 3: содержимое не поддерживается нашим ограниченным текстовым выводом.
+pub const UNSUPPORTED: Status = ERROR_BIT | 3;
+
+/// Идентификатор протокола: 16 байт, выравнивание 4, поля со смещениями 0, 4, 6, 8.
+/// Числа и байты взяты из спецификации, а не вычислены из имени протокола.
+#[repr(C)]
+pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
+
+// Сведения о загруженном приложении, включая устройство, с которого оно прочитано.
+pub const LOADED_IMAGE: Guid = Guid(
+    0x5b1b31a1,
+    0x9562,
+    0x11d2,
+    [0x8e, 0x3f, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+);
+// Доступ к файловой системе конкретного устройства загрузки.
+pub const FILE_SYSTEM: Guid = Guid(
+    0x964e5b22,
+    0x6459,
+    0x11d2,
+    [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+);
 
 /// Общий заголовок таблиц UEFI, 24 байта. repr(C) сохраняет порядок и выравнивание.
 #[repr(C)]
@@ -37,20 +61,20 @@ pub struct Header {
 /// На x86-64 указатель и usize занимают 8 байт; полный размер этой структуры 120 байт.
 #[repr(C)]
 pub struct SystemTable {
-    pub header: Header,           // 0: общий заголовок из 24 байт.
-    pub vendor: *const u16,        // 24: адрес имени производителя прошивки.
-    pub revision: u32,            // 32: версия прошивки, не версия интерфейса в header.
+    pub header: Header,     // 0: общий заголовок из 24 байт.
+    pub vendor: *const u16, // 24: адрес имени производителя прошивки.
+    pub revision: u32,      // 32: версия прошивки, не версия интерфейса в header.
     // repr(C) оставляет 4 байта выравнивания перед 8-байтовым console_in.
-    pub console_in: Handle,       // 40: дескриптор устройства ввода.
-    pub input: *mut TextInput,    // 48: адрес протокола текстового ввода.
-    pub console_out: Handle,      // 56: дескриптор консоли вывода.
-    pub output: *mut TextOutput,  // 64: адрес её протокола; через него вызываем вывод.
-    pub console_err: Handle,      // 72: дескриптор консоли сообщений об ошибках.
-    pub error: Handle,            // 80: адрес её протокола, здесь не используем.
-    pub runtime: Handle,          // 88: адрес служб времени работы ОС, пока не вызываем.
-    pub boot: *mut BootServices,  // 96: адрес таблицы загрузочных служб, включая ожидание и таймер.
-    pub table_count: usize,       // 104: количество конфигурационных таблиц.
-    pub tables: *const c_void,    // 112: адрес их массива, здесь не разбираем.
+    pub console_in: Handle,      // 40: дескриптор устройства ввода.
+    pub input: *mut TextInput,   // 48: адрес протокола текстового ввода.
+    pub console_out: Handle,     // 56: дескриптор консоли вывода.
+    pub output: *mut TextOutput, // 64: адрес её протокола; через него вызываем вывод.
+    pub console_err: Handle,     // 72: дескриптор консоли сообщений об ошибках.
+    pub error: Handle,           // 80: адрес её протокола, здесь не используем.
+    pub runtime: Handle,         // 88: адрес служб времени работы ОС, пока не вызываем.
+    pub boot: *mut BootServices, // 96: адрес таблицы загрузочных служб, включая ожидание и таймер.
+    pub table_count: usize,      // 104: количество конфигурационных таблиц.
+    pub tables: *const c_void,   // 112: адрес их массива, здесь не разбираем.
 }
 
 /// Начало текстового протокола, первые 16 байт. Его остальной хвост нам не нужен.
@@ -105,7 +129,9 @@ pub struct BootServices {
     pub install_protocol: usize,
     pub reinstall_protocol: usize,
     pub uninstall_protocol: usize,
-    pub handle_protocol: usize,
+    // 152: дескриптор объекта, адрес GUID и адрес переменной для результата.
+    // This не нужен; указатель интерфейса записывает прошивка.
+    pub handle_protocol: unsafe extern "efiapi" fn(Handle, *const Guid, *mut Handle) -> Status,
     pub reserved: usize,
     pub register_notify: usize,
     pub locate_handle: usize,
@@ -130,3 +156,36 @@ pub struct BootServices {
 const _: () = {
     assert!(core::mem::offset_of!(SystemTable, boot) == 96);
 };
+
+/// Начало LoadedImage до DeviceHandle включительно, 32 байта, выравнивание 8.
+/// Остальные поля не читаем. Объявление адаптировано из существующего загрузчика.
+#[repr(C)]
+pub struct LoadedImage {
+    pub revision: u32,            // 0: версия протокола; далее 4 байта выравнивания.
+    pub parent: Handle,           // 8: дескриптор приложения, запустившего нас.
+    pub system: *mut SystemTable, // 16: системная таблица прошивки.
+    pub device: Handle,           // 24: устройство, с которого загружен наш EFI-файл.
+}
+
+/// Simple File System: версия и функция получения корневого каталога, 16 байт.
+#[repr(C)]
+pub struct FileSystem {
+    pub revision: u64, // 0: версия протокола, не адрес функции.
+    // 8: This и адрес переменной для указателя на открытый корневой каталог.
+    pub open_volume: unsafe extern "efiapi" fn(*mut Self, *mut *mut File) -> Status,
+}
+
+/// Начало File Protocol до Read включительно, 40 байт, выравнивание 8.
+/// Один интерфейс представляет открытый файл или открытый каталог.
+#[repr(C)]
+pub struct File {
+    pub revision: u64, // 0: версия протокола.
+    // 8: This каталога, результат, путь u16 с нулём, режим u64, атрибуты u64.
+    pub open: unsafe extern "efiapi" fn(*mut Self, *mut *mut Self, *const u16, u64, u64) -> Status,
+    // 16: закрывает именно этот открытый файл или каталог; далее указатель недействителен.
+    pub close: unsafe extern "efiapi" fn(*mut Self) -> Status,
+    pub delete: usize, // 24: не вызываем, но сохраняем место перед Read.
+    // 32: This, адрес размера usize в байтах и доступный для записи буфер.
+    // Размер перед вызовом задаёт вместимость; после успеха содержит число прочитанных байтов.
+    pub read: unsafe extern "efiapi" fn(*mut Self, *mut usize, *mut u8) -> Status,
+}
