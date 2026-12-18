@@ -1,4 +1,4 @@
-//! Читаем BOOT.CFG с устройства нашего приложения, показываем и ждём клавишу.
+//! Показываем BOOT.CFG, читаем KERNEL.ELF с того же тома и ждём клавишу.
 
 // Используем core без автоматического подключения стандартной библиотеки std.
 #![no_std]
@@ -19,6 +19,11 @@ const CONFIG_LIMIT: usize = 128;
 // Обратная косая черта задаёт корень тома, а не каталог EFI/BOOT приложения.
 // Каждый символ пути занимает u16; последний ноль завершает строку UEFI.
 const CONFIG_PATH: [u16; 10] = [92, 66, 79, 79, 84, 46, 67, 70, 71, 0];
+// shortcut: ядро ограничено 16 КиБ, при росте файла перейдём к выделению страниц.
+// Сейчас этот размер вмещает весь ELF, включая заголовки и выравнивание секций.
+const KERNEL_LIMIT: usize = 16 * 1024;
+// Путь \KERNEL.ELF задаём тем же массивом кодовых единиц UTF-16 с нулём в конце.
+const KERNEL_PATH: [u16; 12] = [92, 75, 69, 82, 78, 69, 76, 46, 69, 76, 70, 0];
 
 /// Прошивка передаёт дескриптор приложения и адрес системной таблицы UEFI.
 /// Условия вызова: ненулевые указатели должны вести к доступным, выровненным
@@ -73,7 +78,7 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
     }
 
     let mut config = [0u8; CONFIG_LIMIT];
-    let status = match read_config(handle, boot, &mut config) {
+    let status = match read_file(handle, boot, &CONFIG_PATH, &mut config) {
         Ok(length) => {
             // Сначала проверяем весь файл, чтобы не показать лишь начало неверного текста.
             if config[..length]
@@ -95,6 +100,29 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
     if status != SUCCESS {
         // Пытаемся сообщить об ошибке, сохраняя исходный статус операции.
         let _ = output_ascii(output, b"\nBOOT.CFG: read or display failed.\n");
+        return status;
+    }
+
+    // Байты ELF не являются текстом: читаем их в отдельный буфер и выводим лишь размер.
+    // Буфер принадлежит стеку приложения; из него не вызываем функции ядра.
+    let mut kernel = [0u8; KERNEL_LIMIT];
+    let length = match read_file(handle, boot, &KERNEL_PATH, &mut kernel) {
+        Ok(length) => length,
+        Err(status) => {
+            let _ = output_ascii(output, b"\nKERNEL.ELF: read failed.\n");
+            return status;
+        }
+    };
+    let status = output_ascii(output, b"\nKERNEL.ELF: ");
+    if status != SUCCESS {
+        return status;
+    }
+    let status = output_number(output, length);
+    if status != SUCCESS {
+        return status;
+    }
+    let status = output_ascii(output, b" bytes read. Kernel has not been started.\n");
+    if status != SUCCESS {
         return status;
     }
 
@@ -151,10 +179,13 @@ unsafe fn protocol<T>(
 
 /// Находим том через LoadedImage и закрываем все успешно открытые объекты.
 /// Условия вызова: handle и boot принадлежат текущему приложению до ExitBootServices.
-unsafe fn read_config(
+/// path содержит путь UEFI с завершающим нулём и живёт до возврата функции.
+/// buffer задаёт максимально допустимый размер файла и принимает его байты.
+unsafe fn read_file(
     handle: Handle,
     boot: *mut efi::BootServices,
-    buffer: &mut [u8; CONFIG_LIMIT],
+    path: &[u16],
+    buffer: &mut [u8],
 ) -> Result<usize, Status> {
     // Адаптация цепочки LoadedImage → device → FileSystem из нашей ОС.
     let image = protocol::<LoadedImage>(boot, handle, &LOADED_IMAGE)?;
@@ -174,7 +205,7 @@ unsafe fn read_config(
 
     let mut file = ptr::null_mut();
     // 1 означает EFI_FILE_MODE_READ, 0 атрибутов: файл не создаём и не меняем.
-    let status = ((*root).open)(root, &mut file, CONFIG_PATH.as_ptr(), 1, 0);
+    let status = ((*root).open)(root, &mut file, path.as_ptr(), 1, 0);
     let result = if status != SUCCESS {
         Err(status)
     } else if file.is_null() {
@@ -198,9 +229,9 @@ unsafe fn read_config(
     }
 }
 
-/// Читаем без выделения страниц и запроса метаданных: достаточно 128 байт на стеке.
+/// Читаем без выделения страниц и запроса метаданных в переданный буфер на стеке.
 /// Условия вызова: file обозначает обычный открытый файл в режиме чтения.
-unsafe fn read_bounded(file: *mut File, buffer: &mut [u8; CONFIG_LIMIT]) -> Result<usize, Status> {
+unsafe fn read_bounded(file: *mut File, buffer: &mut [u8]) -> Result<usize, Status> {
     let mut done = 0;
     while done < buffer.len() {
         let remaining = buffer.len() - done;
@@ -236,6 +267,24 @@ unsafe fn read_bounded(file: *mut File, buffer: &mut [u8; CONFIG_LIMIT]) -> Resu
         return Err(BAD_BUFFER_SIZE);
     }
     Ok(done)
+}
+
+/// Переводим число байтов в десятичные ASCII-цифры без выделения памяти.
+/// Условия вызова: output обозначает живую консоль прошивки.
+unsafe fn output_number(output: *mut TextOutput, mut number: usize) -> Status {
+    // Максимум для 64-битного usize содержит 20 десятичных цифр.
+    let mut digits = [0u8; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        // Остаток даёт последнюю цифру, деление убирает её; заполняем справа налево.
+        digits[start] = b'0' + (number % 10) as u8;
+        number /= 10;
+        if number == 0 {
+            break;
+        }
+    }
+    output_ascii(output, &digits[start..])
 }
 
 /// Выводим проверенный ASCII: печатные символы, CR и LF, не произвольный UTF-8.

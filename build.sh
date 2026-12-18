@@ -14,6 +14,14 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 # --target создаёт приложение прошивки UEFI, а не Linux; -p выбирает bootloader.
 cargo build --locked --release --target x86_64-unknown-uefi -p bootloader
 
+# cargo rustc передаёт параметры после -- только выбранному пакету kernel.
+# Цель unknown-none собирает ELF без ОС, а -T выбирает наш сценарий компоновки.
+# static создаёт код для фиксированных адресов, code-model=kernel допускает
+# адреса в верхних 2 ГиБ пространства x86-64, выбранные в kernel/linker.ld.
+# Эти параметры не меняют сборку EFI-приложения.
+cargo rustc --locked --release --target x86_64-unknown-none -p kernel -- \
+    -C link-arg=-Tkernel/linker.ld -C relocation-model=static -C code-model=kernel
+
 # QEMU показывает build/esp гостю как FAT-диск; -p создаёт промежуточные каталоги.
 mkdir -p build/esp/EFI/BOOT
 
@@ -24,3 +32,7 @@ cp target/x86_64-unknown-uefi/release/bootloader.efi build/esp/EFI/BOOT/BOOTX64.
 # Конфигурация лежит в корне тома; загрузчик открывает её по пути \BOOT.CFG.
 # Это отдельный файл диска, его содержимое не встраивается в EFI-приложение.
 cp BOOT.CFG build/esp/BOOT.CFG
+
+# Обычный ELF-файл кладём рядом с конфигурацией, без преобразования в EFI.
+# Загрузчик читает его по пути \KERNEL.ELF, но пока не исполняет.
+cp target/x86_64-unknown-none/release/kernel build/esp/KERNEL.ELF
