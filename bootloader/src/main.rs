@@ -1,4 +1,4 @@
-//! Показываем BOOT.CFG, читаем KERNEL.ELF с того же тома и ждём клавишу.
+//! Показываем BOOT.CFG, проверяем заголовки KERNEL.ELF и ждём клавишу.
 
 // Используем core без автоматического подключения стандартной библиотеки std.
 #![no_std]
@@ -7,6 +7,7 @@
 
 // В этом модуле описано расположение таблиц UEFI и типы вызываемых функций.
 mod efi;
+mod elf;
 
 use core::{mem::size_of, panic::PanicInfo, ptr};
 use efi::{
@@ -103,7 +104,7 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
         return status;
     }
 
-    // Байты ELF не являются текстом: читаем их в отдельный буфер и выводим лишь размер.
+    // Байты ELF не являются текстом: читаем их в отдельный буфер для разбора.
     // Буфер принадлежит стеку приложения; из него не вызываем функции ядра.
     let mut kernel = [0u8; KERNEL_LIMIT];
     let length = match read_file(handle, boot, &KERNEL_PATH, &mut kernel) {
@@ -122,6 +123,21 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
         return status;
     }
     let status = output_ascii(output, b" bytes read. Kernel has not been started.\n");
+    if status != SUCCESS {
+        return status;
+    }
+
+    // Передаём только прочитанные байты, без незаполненного хвоста массива.
+    let description = match elf::Elf::parse(&kernel[..length]) {
+        Ok(description) => description,
+        Err(reason) => {
+            let _ = output_ascii(output, b"ELF rejected: ");
+            let _ = output_ascii(output, reason.as_bytes());
+            let _ = output_ascii(output, b"\n");
+            return UNSUPPORTED;
+        }
+    };
+    let status = output_elf(output, &description);
     if status != SUCCESS {
         return status;
     }
@@ -285,6 +301,65 @@ unsafe fn output_number(output: *mut TextOutput, mut number: usize) -> Status {
         }
     }
     output_ascii(output, &digits[start..])
+}
+
+/// Печатаем проверенный план; адреса остаются числами, память по ним не трогаем.
+/// Условия вызова: output обозначает живую консоль прошивки.
+unsafe fn output_elf(output: *mut TextOutput, description: &elf::Elf) -> Status {
+    // Result позволяет сразу вернуть исходную ошибку консоли через оператор ?.
+    let write = |bytes: &[u8]| match output_ascii(output, bytes) {
+        SUCCESS => Ok(()),
+        status => Err(status),
+    };
+    let hex = |number| match output_hex(output, number) {
+        SUCCESS => Ok(()),
+        status => Err(status),
+    };
+    let result = (|| -> Result<(), Status> {
+        write(b"ELF64 entry=")?;
+        hex(description.entry)?;
+        write(b"\n")?;
+        for segment in &description.segments[..description.count] {
+            write(b"LOAD offset=")?;
+            hex(segment.offset)?;
+            write(b" vaddr=")?;
+            hex(segment.virtual_address)?;
+            write(b"\n  filesz=")?;
+            hex(segment.file_size)?;
+            write(b" memsz=")?;
+            hex(segment.memory_size)?;
+            write(b"\n  flags=")?;
+            // Маски 4, 2 и 1 выбирают биты чтения, записи и исполнения.
+            let rights = [
+                if segment.flags & 4 != 0 { b'R' } else { b'-' },
+                if segment.flags & 2 != 0 { b'W' } else { b'-' },
+                if segment.flags & 1 != 0 { b'X' } else { b'-' },
+            ];
+            write(&rights)?;
+            write(b" align=")?;
+            hex(segment.align)?;
+            write(b"\n")?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => SUCCESS,
+        Err(status) => status,
+    }
+}
+
+/// Печатаем u64 как 0x и 16 шестнадцатеричных цифр, включая ведущие нули.
+/// Условия вызова: output обозначает живую консоль прошивки.
+unsafe fn output_hex(output: *mut TextOutput, number: u64) -> Status {
+    let mut text = *b"0x0000000000000000";
+    for index in 0..16 {
+        // Одна цифра кодирует четыре бита. Сначала берём биты 60..63,
+        // затем 56..59 и так до 0..3. Маска 15 (1111 в двоичной записи)
+        // оставляет только младшие четыре бита после сдвига.
+        let digit = ((number >> ((15 - index) * 4)) & 15) as usize;
+        text[2 + index] = b"0123456789abcdef"[digit];
+    }
+    output_ascii(output, &text)
 }
 
 /// Выводим проверенный ASCII: печатные символы, CR и LF, не произвольный UTF-8.
