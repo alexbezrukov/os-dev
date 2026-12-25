@@ -1,8 +1,8 @@
-//! Проверяем описание ядра, не обращаясь к адресам, записанным внутри файла.
-//! Адаптация boot/protocol/src/elf.rs нашей ОС: пока без выделения страниц,
-//! разбора секций и подготовки отображений памяти.
+//! Validate the kernel description without accessing addresses stored in the file.
+//! Adapted from our OS's boot/protocol/src/elf.rs: no page allocation,
+//! section parsing, or memory mapping preparation yet.
 
-// shortcut: не более 16 программных заголовков, для большего ядра расширим лимит.
+// shortcut: at most 16 program headers, increase the limit for a larger kernel.
 const MAX_HEADERS: usize = 16;
 
 #[derive(Clone, Copy, Default)]
@@ -21,8 +21,8 @@ pub struct Elf {
     pub segments: [Segment; MAX_HEADERS],
 }
 
-// Числа читаем из байтов, без разыменования указателей на структуры ELF.
-// Условия вызова: весь диапазон поля уже проверен вызывающим кодом.
+// Read numbers from bytes without dereferencing pointers to ELF structures.
+// Preconditions: the caller has already checked the field's entire range.
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
 }
@@ -36,11 +36,11 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
 }
 
 impl Elf {
-    /// Принимаем только поддержанное подмножество ELF64 для нашего ядра x86-64.
-    /// Результат содержит числа и размеры, а не указатели или разрешение запуска.
+    /// Accept only the supported ELF64 subset for our x86-64 kernel.
+    /// The result holds numbers and sizes, not pointers or permission to execute.
     pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
-        // || вычисляется слева направо и останавливается на первом true.
-        // Поэтому короткий файл отвергается до чтения любого поля заголовка.
+        // || evaluates left to right and stops at the first true operand.
+        // A short file is therefore rejected before any header field is read.
         if bytes.len() < 64
             || &bytes[..4] != b"\x7fELF"
             || bytes[4..7] != [2, 1, 1]
@@ -56,19 +56,19 @@ impl Elf {
 
         let offset = u64_at(bytes, 32);
         let count = u16_at(bytes, 56) as usize;
-        // ELF64_Phdr занимает 56 байт. Расширенную нумерацию не поддерживаем.
+        // ELF64_Phdr occupies 56 bytes. Extended numbering is not supported.
         if offset < 64 || u16_at(bytes, 54) != 56 || !(1..=MAX_HEADERS).contains(&count) {
             return Err("ELF program table shape");
         }
-        // Умножение безопасно: count уже ограничен 16. Смещение из файла
-        // может быть любым u64, поэтому сложение обязательно проверяем отдельно.
+        // Multiplication is safe: count is already limited to 16. The file offset
+        // can be any u64, so its addition must be checked separately.
         let end = offset
             .checked_add((count * 56) as u64)
             .ok_or("ELF program table overflow")?;
         if end > bytes.len() as u64 {
             return Err("ELF truncated program table");
         }
-        // Цель загрузчика 64-битная; offset <= end <= длина реального среза.
+        // The bootloader target is 64-bit; offset <= end <= the actual slice length.
         let offset = offset as usize;
         let mut result = Self {
             entry: u64_at(bytes, 24),
@@ -77,19 +77,19 @@ impl Elf {
         };
 
         for index in 0..count {
-            // Весь диапазон таблицы проверен выше, каждый элемент имеет 56 байт.
+            // The entire table range was checked above; each entry occupies 56 bytes.
             let start = offset + index * 56;
             let header = &bytes[start..start + 56];
             match u32_at(header, 0) {
-                0 => continue, // PT_NULL не описывает загружаемую область.
-                1 => (),       // PT_LOAD задаёт сегмент для размещения в памяти.
+                0 => continue, // PT_NULL does not describe a loadable region.
+                1 => (),       // PT_LOAD describes a segment to place in memory.
                 _ => return Err("ELF unsupported program type"),
             }
             let segment = Segment {
                 flags: u32_at(header, 4),
                 offset: u64_at(header, 8),
                 virtual_address: u64_at(header, 16),
-                // p_paddr по смещению 24 не используем: память выберем в главе 06.
+                // p_paddr at offset 24 is unused: we will choose memory in chapter 06.
                 file_size: u64_at(header, 32),
                 memory_size: u64_at(header, 40),
                 align: u64_at(header, 48),
@@ -108,18 +108,18 @@ impl Elf {
                 .virtual_address
                 .checked_add(segment.memory_size)
                 .ok_or("ELF segment address overflow")?;
-            // Наш linker.ld помещает ядро в верхние 2 ГиБ. Проверяем этот договор,
-            // а не любой допустимый для ELF виртуальный адрес.
+            // Our linker.ld places the kernel in the upper 2 GiB. Check that contract,
+            // rather than any virtual address ELF permits.
             if segment.virtual_address < 0xffff_ffff_8000_0000 {
                 return Err("ELF segment outside kernel range");
             }
-            // PF_R=4, PF_W=2, PF_X=1. Принимаем только эти биты, требуем чтение
-            // и запрещаем одновременную запись и исполнение в нашем ядре.
+            // PF_R=4, PF_W=2, PF_X=1. Accept only these bits, require read permission,
+            // and forbid simultaneous write and execute permissions in our kernel.
             if segment.flags & !7 != 0 || segment.flags & 4 == 0 || segment.flags & 3 == 3 {
                 return Err("ELF segment flags");
             }
-            // 0 и 1 означают отсутствие требований к выравниванию. Для остальных
-            // значений ELF требует степень двойки и равенство остатков адреса/смещения.
+            // 0 and 1 impose no alignment requirement. For other values,
+            // ELF requires a power of two and matching address/offset remainders.
             if segment.align > 1
                 && (!segment.align.is_power_of_two()
                     || segment.virtual_address % segment.align != segment.offset % segment.align)
@@ -127,7 +127,7 @@ impl Elf {
                 return Err("ELF segment alignment");
             }
             for previous in &result.segments[..result.count] {
-                // Концы предыдущих сегментов уже прошли checked_add.
+                // The ends of earlier segments have already passed checked_add.
                 let previous_end = previous.virtual_address + previous.memory_size;
                 if segment.virtual_address < previous_end && previous.virtual_address < memory_end {
                     return Err("ELF overlapping segments");
@@ -136,8 +136,8 @@ impl Elf {
             result.segments[result.count] = segment;
             result.count += 1;
         }
-        // Точка входа нашего ядра должна лежать в файловой части исполняемого
-        // сегмента, а не в будущем нулевом хвосте. Сумма безопасна после memsz.
+        // Our kernel's entry point must be in the file-backed part of an executable
+        // segment, not its future zero-filled tail. The sum is safe after the memsz check.
         if !result.segments[..result.count].iter().any(|segment| {
             segment.flags & 1 != 0
                 && result.entry >= segment.virtual_address

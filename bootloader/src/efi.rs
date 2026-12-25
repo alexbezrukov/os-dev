@@ -1,45 +1,45 @@
-//! Объявления таблиц адаптированы из boot/uefi/src/efi.rs нашей ОС.
-//! Описываем используемые начала таблиц UEFI x64.
-//! Нельзя удалять неиспользуемые поля: тогда следующие поля сменят свои адреса.
+//! Table declarations adapted from our OS's boot/uefi/src/efi.rs.
+//! Describe the UEFI x64 table prefixes we use.
+//! Do not remove unused fields: doing so would shift the addresses of later fields.
 
-// Часть полей нужна только для сохранения расположения, поэтому не требует чтения.
+// Some fields only preserve the layout and therefore need not be read.
 #![allow(dead_code)]
 
 use core::ffi::c_void;
 
-// Непрозрачный дескриптор: передаём прошивке, но не читаем данные по его адресу.
+// Opaque handle: pass it to the firmware, but do not read data at its address.
 pub type Handle = *mut c_void;
-// Событие также непрозрачно: только передаём его службам UEFI.
+// An event is opaque too: we only pass it to UEFI services.
 pub type Event = *mut c_void;
-// В UEFI x64 код результата занимает столько же места, сколько адрес: 64 бита.
+// On UEFI x64, a status code occupies as much space as an address: 64 bits.
 pub type Status = usize;
 
 pub const SUCCESS: Status = 0;
-// Биты считаются от нуля: сдвиг единицы на 63 ставит только старший бит ошибки.
-// Получаем 0x8000000000000000; суффикс usize задаёт разрядность до сдвига.
+// Bits are numbered from zero: shifting 1 by 63 sets only the high error bit.
+// This yields 0x8000000000000000; the usize suffix sets the bit width before shifting.
 pub const ERROR_BIT: Status = 1usize << 63;
-// Побитовое ИЛИ сохраняет старший бит и добавляет номер 2: неверный параметр.
+// Bitwise OR preserves the high bit and adds error number 2: invalid parameter.
 pub const INVALID_PARAMETER: Status = ERROR_BIT | 2;
-// Номер 6 со старшим битом ошибки: данных для чтения пока нет.
+// Number 6 with the high error bit set: no data is available to read yet.
 pub const NOT_READY: Status = ERROR_BIT | 6;
-// Номер 4: размер файла не укладывается в выбранную нами границу.
+// Number 4: the file size does not fit within our chosen limit.
 pub const BAD_BUFFER_SIZE: Status = ERROR_BIT | 4;
-// Номер 3: содержимое не поддерживается нашим ограниченным текстовым выводом.
+// Number 3: our limited text output does not support the contents.
 pub const UNSUPPORTED: Status = ERROR_BIT | 3;
 
-/// Идентификатор протокола: 16 байт, выравнивание 4, поля со смещениями 0, 4, 6, 8.
-/// Числа и байты взяты из спецификации, а не вычислены из имени протокола.
+/// Protocol identifier: 16 bytes, alignment 4, fields at offsets 0, 4, 6, 8.
+/// The numbers and bytes come from the specification, not from the protocol's name.
 #[repr(C)]
 pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
 
-// Сведения о загруженном приложении, включая устройство, с которого оно прочитано.
+// Information about a loaded application, including the device it was read from.
 pub const LOADED_IMAGE: Guid = Guid(
     0x5b1b31a1,
     0x9562,
     0x11d2,
     [0x8e, 0x3f, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
-// Доступ к файловой системе конкретного устройства загрузки.
+// File-system access for a specific boot device.
 pub const FILE_SYSTEM: Guid = Guid(
     0x964e5b22,
     0x6459,
@@ -47,68 +47,68 @@ pub const FILE_SYSTEM: Guid = Guid(
     [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
 
-/// Общий заголовок таблиц UEFI, 24 байта. repr(C) сохраняет порядок и выравнивание.
+/// Common UEFI table header, 24 bytes. repr(C) preserves field order and alignment.
 #[repr(C)]
 pub struct Header {
-    pub signature: u64, // Смещение 0: подпись, определяющая вид таблицы.
-    pub revision: u32,  // Смещение 8: версия интерфейса таблицы.
-    pub size: u32,      // Смещение 12: размер всей таблицы, а не только заголовка.
-    pub crc: u32,       // Смещение 16: контрольная сумма CRC32, здесь не пересчитывается.
-    pub reserved: u32,  // Смещение 20: место, зарезервированное стандартом.
+    pub signature: u64, // Offset 0: signature identifying the table type.
+    pub revision: u32,  // Offset 8: table interface revision.
+    pub size: u32,      // Offset 12: size of the entire table, not just its header.
+    pub crc: u32,       // Offset 16: CRC32 checksum; not recomputed here.
+    pub reserved: u32,  // Offset 20: space reserved by the standard.
 }
 
-/// Системная таблица: прошивка передаёт её адрес вторым аргументом efi_main.
-/// На x86-64 указатель и usize занимают 8 байт; полный размер этой структуры 120 байт.
+/// System table: firmware passes its address as the second efi_main argument.
+/// On x86-64, pointers and usize occupy 8 bytes; this whole structure occupies 120 bytes.
 #[repr(C)]
 pub struct SystemTable {
-    pub header: Header,     // 0: общий заголовок из 24 байт.
-    pub vendor: *const u16, // 24: адрес имени производителя прошивки.
-    pub revision: u32,      // 32: версия прошивки, не версия интерфейса в header.
-    // repr(C) оставляет 4 байта выравнивания перед 8-байтовым console_in.
-    pub console_in: Handle,      // 40: дескриптор устройства ввода.
-    pub input: *mut TextInput,   // 48: адрес протокола текстового ввода.
-    pub console_out: Handle,     // 56: дескриптор консоли вывода.
-    pub output: *mut TextOutput, // 64: адрес её протокола; через него вызываем вывод.
-    pub console_err: Handle,     // 72: дескриптор консоли сообщений об ошибках.
-    pub error: Handle,           // 80: адрес её протокола, здесь не используем.
-    pub runtime: Handle,         // 88: адрес служб времени работы ОС, пока не вызываем.
-    pub boot: *mut BootServices, // 96: адрес таблицы загрузочных служб, включая ожидание и таймер.
-    pub table_count: usize,      // 104: количество конфигурационных таблиц.
-    pub tables: *const c_void,   // 112: адрес их массива, здесь не разбираем.
+    pub header: Header,     // 0: the common 24-byte header.
+    pub vendor: *const u16, // 24: address of the firmware vendor's name.
+    pub revision: u32,      // 32: firmware revision, not the interface revision in header.
+    // repr(C) leaves 4 padding bytes before the 8-byte console_in field.
+    pub console_in: Handle,      // 40: input device handle.
+    pub input: *mut TextInput,   // 48: address of the text input protocol.
+    pub console_out: Handle,     // 56: output console handle.
+    pub output: *mut TextOutput, // 64: address of its protocol, used for output calls.
+    pub console_err: Handle,     // 72: error console handle.
+    pub error: Handle,           // 80: address of its protocol; not used here.
+    pub runtime: Handle,         // 88: address of OS runtime services; not called yet.
+    pub boot: *mut BootServices, // 96: address of the boot services table, including waiting and the timer.
+    pub table_count: usize,      // 104: number of configuration tables.
+    pub tables: *const c_void,   // 112: address of their array; not inspected here.
 }
 
-/// Начало текстового протокола, первые 16 байт. Его остальной хвост нам не нужен.
+/// Text protocol prefix, the first 16 bytes. We do not need the remaining tail.
 #[repr(C)]
 pub struct TextOutput {
-    // Смещение 0: адрес Reset. Не вызываем, но сохраняем занятое им место.
+    // Offset 0: Reset address. Do not call it, but preserve its slot.
     pub reset: usize,
-    // Смещение 8: функция вывода. This указывает на объект протокола,
-    // второй аргумент на строку u16 с нулём в конце; результат содержит статус UEFI.
+    // Offset 8: output function. This points to the protocol object,
+    // the second argument points to a null-terminated u16 string; the result is a UEFI status.
     pub output_string: unsafe extern "efiapi" fn(*mut Self, *const u16) -> Status,
 }
 
-/// Нажатие из очереди прошивки: два u16, выравнивание 2, всего 4 байта.
+/// A keystroke from the firmware queue: two u16 fields, alignment 2, 4 bytes total.
 #[repr(C)]
 pub struct InputKey {
-    pub scan_code: u16,    // 0: код специальной клавиши UEFI, например стрелки.
-    pub unicode_char: u16, // 2: 16-битный код символа, если у клавиши есть символ.
+    pub scan_code: u16,    // 0: a UEFI special key code, such as an arrow key.
+    pub unicode_char: u16, // 2: a 16-bit character code, if the key has a character.
 }
 
-/// Протокол ввода: два адреса функций и событие, всего 24 байта, выравнивание 8.
+/// Input protocol: two function addresses and an event, 24 bytes total, alignment 8.
 #[repr(C)]
 pub struct TextInput {
-    pub reset: usize, // 0: Reset не вызываем, сохраняя очередь уже набранных клавиш.
-    // 8: This указывает на протокол, второй аргумент на доступный для записи InputKey.
+    pub reset: usize, // 0: do not call Reset, preserving already queued keystrokes.
+    // 8: This points to the protocol; the second argument points to writable InputKey.
     pub read_key_stroke: unsafe extern "efiapi" fn(*mut Self, *mut InputKey) -> Status,
-    pub wait_for_key: Event, // 16: событие готовности ввода, не адрес функции.
+    pub wait_for_key: Event, // 16: an input readiness event, not a function address.
 }
 
-/// Начало таблицы загрузочных служб до SetWatchdogTimer, всего 264 байта.
-/// Невызываемые адреса функций храним как usize, сохраняя их 8-байтовые позиции.
+/// Boot services prefix through SetWatchdogTimer: 264 bytes total.
+/// Store uncalled function addresses as usize, preserving their 8-byte slots.
 #[repr(C)]
 pub struct BootServices {
     pub header: Header,
-    // Следующие адреса сохраняют позиции служб приоритетов и работы с памятью.
+    // These addresses preserve the slots for task priority and memory services.
     pub raise_tpl: usize,
     pub restore_tpl: usize,
     pub allocate_pages: usize,
@@ -116,21 +116,21 @@ pub struct BootServices {
     pub get_memory_map: usize,
     pub allocate_pool: usize,
     pub free_pool: usize,
-    // Те же шесть 8-байтовых позиций, которые в главе 01 занимал массив events.
-    pub create_event: usize, // 80: создание события, здесь не вызываем.
-    pub set_timer: usize,    // 88: настройка события-таймера, здесь не вызываем.
-    // 96: число событий, адрес массива событий и адрес для записи индекса готового.
-    // Службе не нужен This. Она допустима на обычном уровне приложения UEFI.
+    // The same six 8-byte slots occupied by the events array in chapter 01.
+    pub create_event: usize, // 80: create an event; not called here.
+    pub set_timer: usize,    // 88: configure a timer event; not called here.
+    // 96: event count, event array address, and address for the ready event's index.
+    // This service needs no This. It is valid at the ordinary UEFI application level.
     pub wait_for_event: unsafe extern "efiapi" fn(usize, *mut Event, *mut usize) -> Status,
-    pub signal_event: usize, // 104: установка сигнала.
-    pub close_event: usize,  // 112: закрытие события.
-    pub check_event: usize,  // 120: проверка события.
-    // Сохраняем все позиции до SetWatchdogTimer, даже если соответствующие службы не вызываем.
+    pub signal_event: usize, // 104: set the signal.
+    pub close_event: usize,  // 112: close an event.
+    pub check_event: usize,  // 120: check an event.
+    // Preserve every slot through SetWatchdogTimer, even for services we do not call.
     pub install_protocol: usize,
     pub reinstall_protocol: usize,
     pub uninstall_protocol: usize,
-    // 152: дескриптор объекта, адрес GUID и адрес переменной для результата.
-    // This не нужен; указатель интерфейса записывает прошивка.
+    // 152: object handle, GUID address, and address of the result variable.
+    // No This is needed; the firmware writes the interface pointer.
     pub handle_protocol: unsafe extern "efiapi" fn(Handle, *const Guid, *mut Handle) -> Status,
     pub reserved: usize,
     pub register_notify: usize,
@@ -143,49 +143,49 @@ pub struct BootServices {
     pub unload_image: usize,
     pub exit_boot_services: usize,
     pub monotonic: usize,
-    // Смещение Stall: 24 байта заголовка + 28 позиций * 8 байт = 248 байт.
-    // Единственный аргумент задаёт микросекунды; указатель This не передаётся.
+    // Stall offset: 24 header bytes + 28 slots * 8 bytes = 248 bytes.
+    // The only argument specifies microseconds; no This pointer is passed.
     pub stall: unsafe extern "efiapi" fn(usize) -> Status,
-    // 256: таймаут в секундах, код причины, размер данных в байтах, адрес строки u16.
-    // Нулевой таймаут отключает сторожевой таймер; остальные параметры не используем.
+    // 256: timeout in seconds, reason code, data size in bytes, address of a u16 string.
+    // A zero timeout disables the watchdog; we do not use the remaining parameters.
     pub watchdog: unsafe extern "efiapi" fn(usize, u64, usize, *const u16) -> Status,
 }
 
-// Проверяем при компиляции смещение поля, по которому читаем адрес загрузочных служб.
-// Изменение раскладки остановит сборку, но содержимое памяти этот assert не проверяет.
+// At compile time, check the offset of the field used to read the boot services address.
+// A layout change stops compilation, but this assert does not check memory contents.
 const _: () = {
     assert!(core::mem::offset_of!(SystemTable, boot) == 96);
 };
 
-/// Начало LoadedImage до DeviceHandle включительно, 32 байта, выравнивание 8.
-/// Остальные поля не читаем. Объявление адаптировано из существующего загрузчика.
+/// LoadedImage prefix through DeviceHandle: 32 bytes, alignment 8.
+/// We do not read the remaining fields. Adapted from the existing bootloader.
 #[repr(C)]
 pub struct LoadedImage {
-    pub revision: u32,            // 0: версия протокола; далее 4 байта выравнивания.
-    pub parent: Handle,           // 8: дескриптор приложения, запустившего нас.
-    pub system: *mut SystemTable, // 16: системная таблица прошивки.
-    pub device: Handle,           // 24: устройство, с которого загружен наш EFI-файл.
+    pub revision: u32,            // 0: protocol revision; then 4 padding bytes.
+    pub parent: Handle,           // 8: handle of the application that started us.
+    pub system: *mut SystemTable, // 16: firmware system table.
+    pub device: Handle,           // 24: device our EFI file was loaded from.
 }
 
-/// Simple File System: версия и функция получения корневого каталога, 16 байт.
+/// Simple File System: revision and root-directory access function, 16 bytes.
 #[repr(C)]
 pub struct FileSystem {
-    pub revision: u64, // 0: версия протокола, не адрес функции.
-    // 8: This и адрес переменной для указателя на открытый корневой каталог.
+    pub revision: u64, // 0: protocol revision, not a function address.
+    // 8: This and the address of a variable for the open root-directory pointer.
     pub open_volume: unsafe extern "efiapi" fn(*mut Self, *mut *mut File) -> Status,
 }
 
-/// Начало File Protocol до Read включительно, 40 байт, выравнивание 8.
-/// Один интерфейс представляет открытый файл или открытый каталог.
+/// File Protocol prefix through Read: 40 bytes, alignment 8.
+/// One interface represents an open file or an open directory.
 #[repr(C)]
 pub struct File {
-    pub revision: u64, // 0: версия протокола.
-    // 8: This каталога, результат, путь u16 с нулём, режим u64, атрибуты u64.
+    pub revision: u64, // 0: protocol revision.
+    // 8: directory's This, result, null-terminated u16 path, u64 mode, u64 attributes.
     pub open: unsafe extern "efiapi" fn(*mut Self, *mut *mut Self, *const u16, u64, u64) -> Status,
-    // 16: закрывает именно этот открытый файл или каталог; далее указатель недействителен.
+    // 16: closes this open file or directory; the pointer is invalid afterward.
     pub close: unsafe extern "efiapi" fn(*mut Self) -> Status,
-    pub delete: usize, // 24: не вызываем, но сохраняем место перед Read.
-    // 32: This, адрес размера usize в байтах и доступный для записи буфер.
-    // Размер перед вызовом задаёт вместимость; после успеха содержит число прочитанных байтов.
+    pub delete: usize, // 24: not called, but keep the slot before Read.
+    // 32: This, address of a usize size in bytes, and a writable buffer.
+    // Before the call, size is capacity; after success, it is the number of bytes read.
     pub read: unsafe extern "efiapi" fn(*mut Self, *mut usize, *mut u8) -> Status,
 }

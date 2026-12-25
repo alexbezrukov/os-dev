@@ -1,11 +1,11 @@
-//! Показываем BOOT.CFG, проверяем заголовки KERNEL.ELF и ждём клавишу.
+//! Show BOOT.CFG, validate KERNEL.ELF headers, and wait for a key.
 
-// Используем core без автоматического подключения стандартной библиотеки std.
+// Use core without automatically linking the std standard library.
 #![no_std]
-// Приложение начинает прошивка через efi_main; обычный запуск Rust main не нужен.
+// Firmware starts the application at efi_main; the usual Rust main startup is unnecessary.
 #![no_main]
 
-// В этом модуле описано расположение таблиц UEFI и типы вызываемых функций.
+// This module defines UEFI table layouts and the types of the functions we call.
 mod efi;
 mod elf;
 
@@ -15,31 +15,31 @@ use efi::{
     BAD_BUFFER_SIZE, FILE_SYSTEM, INVALID_PARAMETER, LOADED_IMAGE, NOT_READY, SUCCESS, UNSUPPORTED,
 };
 
-// Ограничение относится к данным файла, а не к завершающему нулю консоли.
+// The limit applies to file data, not the console's terminating zero.
 const CONFIG_LIMIT: usize = 128;
-// Обратная косая черта задаёт корень тома, а не каталог EFI/BOOT приложения.
-// Каждый символ пути занимает u16; последний ноль завершает строку UEFI.
+// The backslash specifies the volume root, not the application's EFI/BOOT directory.
+// Each path character occupies a u16; the final zero terminates the UEFI string.
 const CONFIG_PATH: [u16; 10] = [92, 66, 79, 79, 84, 46, 67, 70, 71, 0];
-// shortcut: ядро ограничено 16 КиБ, при росте файла перейдём к выделению страниц.
-// Сейчас этот размер вмещает весь ELF, включая заголовки и выравнивание секций.
+// shortcut: the kernel is limited to 16 KiB, switch to page allocation when it grows.
+// This size currently fits the whole ELF, including headers and section alignment.
 const KERNEL_LIMIT: usize = 16 * 1024;
-// Путь \KERNEL.ELF задаём тем же массивом кодовых единиц UTF-16 с нулём в конце.
+// Specify \KERNEL.ELF as the same null-terminated array of UTF-16 code units.
 const KERNEL_PATH: [u16; 12] = [92, 75, 69, 82, 78, 69, 76, 46, 69, 76, 70, 0];
 
-/// Прошивка передаёт дескриптор приложения и адрес системной таблицы UEFI.
-/// Условия вызова: ненулевые указатели должны вести к доступным, выровненным
-/// таблицам и протоколам UEFI. Проверки ниже не доказывают доступность памяти.
-// Сохраняем имя точки входа для компоновщика; efiapi задаёт соглашение вызова UEFI.
+/// Firmware passes the application handle and the UEFI system table address.
+/// Preconditions: non-null pointers must refer to accessible, aligned
+/// UEFI tables and protocols. The checks below do not prove memory accessibility.
+// Preserve the entry point name for the linker; efiapi selects the UEFI calling convention.
 #[no_mangle]
 pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable) -> Status {
-    // Нулевой адрес нельзя разыменовывать, поэтому проверяем его до чтения полей.
+    // A null address cannot be dereferenced, so check it before reading any fields.
     if system.is_null() {
         return INVALID_PARAMETER;
     }
 
-    // Подпись 0x5453595320494249 обозначает системную таблицу: байты "IBI SYST".
-    // Требуем достаточный размер для наших полей и версию интерфейса не ниже 2.0.
-    // 0x20000 содержит 2 в старшей 16-битной половине номера версии и 0 в младшей.
+    // Signature 0x5453595320494249 identifies the system table: the bytes "IBI SYST".
+    // Require enough space for our fields and an interface revision of at least 2.0.
+    // 0x20000 contains 2 in the upper 16 bits of the revision and 0 in the lower half.
     if (*system).header.signature != 0x5453595320494249
         || (*system).header.size < size_of::<SystemTable>() as u32
         || (*system).header.revision < 0x20000
@@ -47,7 +47,7 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
         return INVALID_PARAMETER;
     }
 
-    // Объекты интерфейсов принадлежат прошивке; получаем их адреса для вызовов.
+    // The firmware owns the interface objects; get their addresses for calls.
     let input = (*system).input;
     let output = (*system).output;
     let boot = (*system).boot;
@@ -55,24 +55,24 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
         return INVALID_PARAMETER;
     }
 
-    // Подпись "BOOTSERV" отличает таблицу загрузочных служб от других таблиц.
-    // Проверяем длину только используемого начала, до SetWatchdogTimer включительно.
+    // The "BOOTSERV" signature distinguishes boot services from other tables.
+    // Check only the prefix we use, through SetWatchdogTimer inclusive.
     if (*boot).header.signature != 0x56524553544f4f42
         || (*boot).header.size < size_of::<efi::BootServices>() as u32
     {
         return INVALID_PARAMETER;
     }
 
-    // Событие создано прошивкой вместе с протоколом; не создаём и не закрываем его.
-    // Массив содержит одно непрозрачное значение, а не копию объекта события.
+    // The firmware created this event with the protocol; do not create or close it.
+    // The array holds one opaque value, not a copy of the event object.
     let mut events = [(*input).wait_for_key];
     if events[0].is_null() {
         return INVALID_PARAMETER;
     }
 
-    // Прошивка ограничивает время загрузочного приложения сторожевым таймером.
-    // Таймаут 0 отключает его, чтобы пользователь мог не спешить с клавишей.
-    // Строку диагностики не передаём: размер 0, адрес null. This не требуется.
+    // The firmware limits boot application runtime with a watchdog timer.
+    // Timeout 0 disables it, so the user need not hurry to press a key.
+    // No diagnostic string: size 0, null address. No This is required.
     let status = ((*boot).watchdog)(0, 0, 0, ptr::null());
     if status != SUCCESS {
         return status;
@@ -81,7 +81,7 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
     let mut config = [0u8; CONFIG_LIMIT];
     let status = match read_file(handle, boot, &CONFIG_PATH, &mut config) {
         Ok(length) => {
-            // Сначала проверяем весь файл, чтобы не показать лишь начало неверного текста.
+            // Check the whole file first, rather than showing only a valid prefix.
             if config[..length]
                 .iter()
                 .any(|byte| !matches!(*byte, b' '..=b'~' | b'\r' | b'\n'))
@@ -99,13 +99,13 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
         Err(status) => status,
     };
     if status != SUCCESS {
-        // Пытаемся сообщить об ошибке, сохраняя исходный статус операции.
+        // Attempt to report the error while preserving the original operation status.
         let _ = output_ascii(output, b"\nBOOT.CFG: read or display failed.\n");
         return status;
     }
 
-    // Байты ELF не являются текстом: читаем их в отдельный буфер для разбора.
-    // Буфер принадлежит стеку приложения; из него не вызываем функции ядра.
+    // ELF bytes are not text: read them into a separate buffer for parsing.
+    // The buffer belongs to the application's stack; we do not call kernel functions from it.
     let mut kernel = [0u8; KERNEL_LIMIT];
     let length = match read_file(handle, boot, &KERNEL_PATH, &mut kernel) {
         Ok(length) => length,
@@ -127,7 +127,7 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
         return status;
     }
 
-    // Передаём только прочитанные байты, без незаполненного хвоста массива.
+    // Pass only the bytes read, excluding the unfilled array tail.
     let description = match elf::Elf::parse(&kernel[..length]) {
         Ok(description) => description,
         Err(reason) => {
@@ -147,36 +147,36 @@ pub unsafe extern "efiapi" fn efi_main(handle: Handle, system: *mut SystemTable)
         return status;
     }
 
-    // Прошивка записывает нажатие в наш 4-байтовый объект, не сохраняет его адрес.
-    // Поля пока не выводим: нам достаточно факта успешного чтения любой клавиши.
+    // The firmware writes a keystroke into our 4-byte object; it does not keep its address.
+    // We do not print the fields yet: successfully reading any key is enough.
     let mut key = InputKey {
         scan_code: 0,
         unicode_char: 0,
     };
 
     loop {
-        // Сначала пробуем взять уже накопленную клавишу из очереди консоли.
+        // First try to take an already queued keystroke from the console.
         let status = ((*input).read_key_stroke)(input, &mut key);
         if status != NOT_READY {
-            // SUCCESS завершает приложение; другие статусы возвращаем без подмены.
+            // SUCCESS ends the application; return all other statuses unchanged.
             return status;
         }
 
-        // Очередь пуста: отдаём ожидание прошивке вместо частого опроса из нашего кода.
-        // Индекс относится к массиву events; при успехе здесь возможен только 0.
+        // The queue is empty: let firmware wait instead of polling in our code.
+        // The index refers to the events array; on success it can only be 0 here.
         let mut index = 0;
         let status = ((*boot).wait_for_event)(events.len(), events.as_mut_ptr(), &mut index);
         if status != SUCCESS {
             return status;
         }
-        // Событие не содержит клавишу. После пробуждения читаем очередь ещё раз;
-        // если ReadKeyStroke снова вернёт NOT_READY, повторим ожидание.
+        // The event does not contain the key. Read the queue again after waking;
+        // if ReadKeyStroke returns NOT_READY again, repeat the wait.
     }
 }
 
-/// Получаем интерфейс нужного вида у конкретного объекта прошивки.
-/// Условия вызова: boot и handle получены от живой прошивки, GUID соответствует T.
-/// Ненулевой адрес не доказывает правильность типа, её обеспечивает выбор GUID.
+/// Obtain the requested interface type from a specific firmware object.
+/// Preconditions: boot and handle come from live firmware, and the GUID matches T.
+/// A non-null address does not prove the type is correct; choosing the GUID ensures it.
 unsafe fn protocol<T>(
     boot: *mut efi::BootServices,
     handle: Handle,
@@ -193,17 +193,17 @@ unsafe fn protocol<T>(
     Ok(interface.cast())
 }
 
-/// Находим том через LoadedImage и закрываем все успешно открытые объекты.
-/// Условия вызова: handle и boot принадлежат текущему приложению до ExitBootServices.
-/// path содержит путь UEFI с завершающим нулём и живёт до возврата функции.
-/// buffer задаёт максимально допустимый размер файла и принимает его байты.
+/// Find the volume through LoadedImage and close every successfully opened object.
+/// Preconditions: handle and boot belong to the current application before ExitBootServices.
+/// path holds a null-terminated UEFI path and remains alive until the function returns.
+/// buffer sets the maximum file size and receives the file bytes.
 unsafe fn read_file(
     handle: Handle,
     boot: *mut efi::BootServices,
     path: &[u16],
     buffer: &mut [u8],
 ) -> Result<usize, Status> {
-    // Адаптация цепочки LoadedImage → device → FileSystem из нашей ОС.
+    // Adapt the LoadedImage → device → FileSystem chain from our OS.
     let image = protocol::<LoadedImage>(boot, handle, &LOADED_IMAGE)?;
     let device = (*image).device;
     if device.is_null() {
@@ -220,7 +220,7 @@ unsafe fn read_file(
     }
 
     let mut file = ptr::null_mut();
-    // 1 означает EFI_FILE_MODE_READ, 0 атрибутов: файл не создаём и не меняем.
+    // 1 means EFI_FILE_MODE_READ, with 0 attributes: do not create or modify the file.
     let status = ((*root).open)(root, &mut file, path.as_ptr(), 1, 0);
     let result = if status != SUCCESS {
         Err(status)
@@ -228,7 +228,7 @@ unsafe fn read_file(
         Err(INVALID_PARAMETER)
     } else {
         let result = read_bounded(file, buffer);
-        // Даже при ошибке чтения освобождаем открытый файл, затем корневой каталог.
+        // Even after a read error, release the open file, then the root directory.
         let status = ((*file).close)(file);
         if result.is_ok() && status != SUCCESS {
             Err(status)
@@ -237,7 +237,7 @@ unsafe fn read_file(
         }
     };
     let status = ((*root).close)(root);
-    // Ошибка Close не должна скрывать более раннюю ошибку открытия или чтения.
+    // A Close error must not hide an earlier open or read error.
     if result.is_ok() && status != SUCCESS {
         Err(status)
     } else {
@@ -245,15 +245,15 @@ unsafe fn read_file(
     }
 }
 
-/// Читаем без выделения страниц и запроса метаданных в переданный буфер на стеке.
-/// Условия вызова: file обозначает обычный открытый файл в режиме чтения.
+/// Read into the supplied stack buffer without allocating pages or requesting metadata.
+/// Preconditions: file represents an ordinary open file in read mode.
 unsafe fn read_bounded(file: *mut File, buffer: &mut [u8]) -> Result<usize, Status> {
     let mut done = 0;
     while done < buffer.len() {
         let remaining = buffer.len() - done;
         let mut amount = remaining;
-        // После каждого Read позиция файла продвигается на прочитанное число байтов.
-        // add(done) остаётся внутри buffer, размер запроса равен оставшемуся месту.
+        // Each Read advances the file position by the number of bytes read.
+        // add(done) stays inside buffer; the request size equals the remaining room.
         let status = ((*file).read)(file, &mut amount, buffer.as_mut_ptr().add(done));
         if status != SUCCESS {
             return Err(status);
@@ -262,14 +262,14 @@ unsafe fn read_bounded(file: *mut File, buffer: &mut [u8]) -> Result<usize, Stat
             return Err(INVALID_PARAMETER);
         }
         if amount == 0 {
-            // Ноль после успешного чтения обычного файла означает конец файла.
+            // Zero after a successful ordinary-file read means end of file.
             return Ok(done);
         }
         done += amount;
     }
 
-    // Полный буфер ещё не означает конец файла: проверяем отдельным байтом.
-    // Этот байт не попадает в buffer и не выводится при превышении лимита.
+    // A full buffer does not yet mean end of file: check with a separate byte.
+    // This byte does not enter buffer and is not displayed if the limit is exceeded.
     let mut tail = 0u8;
     let mut amount = 1;
     let status = ((*file).read)(file, &mut amount, &mut tail);
@@ -285,15 +285,15 @@ unsafe fn read_bounded(file: *mut File, buffer: &mut [u8]) -> Result<usize, Stat
     Ok(done)
 }
 
-/// Переводим число байтов в десятичные ASCII-цифры без выделения памяти.
-/// Условия вызова: output обозначает живую консоль прошивки.
+/// Convert the byte count to decimal ASCII digits without allocating memory.
+/// Preconditions: output identifies a live firmware console.
 unsafe fn output_number(output: *mut TextOutput, mut number: usize) -> Status {
-    // Максимум для 64-битного usize содержит 20 десятичных цифр.
+    // The maximum 64-bit usize has 20 decimal digits.
     let mut digits = [0u8; 20];
     let mut start = digits.len();
     loop {
         start -= 1;
-        // Остаток даёт последнюю цифру, деление убирает её; заполняем справа налево.
+        // The remainder gives the last digit; division removes it. Fill right to left.
         digits[start] = b'0' + (number % 10) as u8;
         number /= 10;
         if number == 0 {
@@ -303,10 +303,10 @@ unsafe fn output_number(output: *mut TextOutput, mut number: usize) -> Status {
     output_ascii(output, &digits[start..])
 }
 
-/// Печатаем проверенный план; адреса остаются числами, память по ним не трогаем.
-/// Условия вызова: output обозначает живую консоль прошивки.
+/// Print the validated plan; addresses remain numbers, with no memory access through them.
+/// Preconditions: output identifies a live firmware console.
 unsafe fn output_elf(output: *mut TextOutput, description: &elf::Elf) -> Status {
-    // Result позволяет сразу вернуть исходную ошибку консоли через оператор ?.
+    // Result lets the ? operator return the original console error immediately.
     let write = |bytes: &[u8]| match output_ascii(output, bytes) {
         SUCCESS => Ok(()),
         status => Err(status),
@@ -329,7 +329,7 @@ unsafe fn output_elf(output: *mut TextOutput, description: &elf::Elf) -> Status 
             write(b" memsz=")?;
             hex(segment.memory_size)?;
             write(b"\n  flags=")?;
-            // Маски 4, 2 и 1 выбирают биты чтения, записи и исполнения.
+            // Masks 4, 2, and 1 select the read, write, and execute bits.
             let rights = [
                 if segment.flags & 4 != 0 { b'R' } else { b'-' },
                 if segment.flags & 2 != 0 { b'W' } else { b'-' },
@@ -348,25 +348,25 @@ unsafe fn output_elf(output: *mut TextOutput, description: &elf::Elf) -> Status 
     }
 }
 
-/// Печатаем u64 как 0x и 16 шестнадцатеричных цифр, включая ведущие нули.
-/// Условия вызова: output обозначает живую консоль прошивки.
+/// Print a u64 as 0x followed by 16 hexadecimal digits, including leading zeroes.
+/// Preconditions: output identifies a live firmware console.
 unsafe fn output_hex(output: *mut TextOutput, number: u64) -> Status {
     let mut text = *b"0x0000000000000000";
     for index in 0..16 {
-        // Одна цифра кодирует четыре бита. Сначала берём биты 60..63,
-        // затем 56..59 и так до 0..3. Маска 15 (1111 в двоичной записи)
-        // оставляет только младшие четыре бита после сдвига.
+        // One digit encodes four bits. Start with bits 60..63,
+        // then 56..59 and so on down to 0..3. Mask 15 (binary 1111)
+        // keeps only the lowest four bits after the shift.
         let digit = ((number >> ((15 - index) * 4)) & 15) as usize;
         text[2 + index] = b"0123456789abcdef"[digit];
     }
     output_ascii(output, &text)
 }
 
-/// Выводим проверенный ASCII: печатные символы, CR и LF, не произвольный UTF-8.
-/// Условия вызова: output обозначает живую консоль, bytes содержит только этот набор.
+/// Print validated ASCII: printable characters, CR, and LF, not arbitrary UTF-8.
+/// Preconditions: output identifies a live console; bytes contains only that set.
 unsafe fn output_ascii(output: *mut TextOutput, bytes: &[u8]) -> Status {
-    // По одному символу: LF превращаем в CR+LF, каждому вызову добавляем ноль.
-    // Три u16 достаточно для пары CR/LF и завершающего нуля; буфер жив до возврата.
+    // One character at a time: turn LF into CR+LF, adding a zero for each call.
+    // Three u16 elements fit CR/LF and a terminator; the buffer lives until return.
     for &byte in bytes {
         let text = if byte == b'\n' {
             [b'\r' as u16, b'\n' as u16, 0]
@@ -381,13 +381,13 @@ unsafe fn output_ascii(output: *mut TextOutput, bytes: &[u8]) -> Status {
     SUCCESS
 }
 
-// Для no_std предоставляем свой аварийный путь, который не возвращает управление.
-// Не вызываем консоль: паника могла произойти до получения исправных интерфейсов.
+// For no_std, provide our own emergency path that never returns.
+// Do not call the console: the panic may have occurred before valid interfaces were obtained.
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     loop {
-        // PAUSE даёт процессору подсказку о циклическом ожидании, но не выключает его.
-        // Это не задержка на заданное время; после отключения watchdog сбой сам не перезапустит гостя.
+        // PAUSE hints to the processor that this is a spin loop; it does not halt execution.
+        // This is not a timed delay; after disabling the watchdog, a failure will not restart the guest automatically.
         core::hint::spin_loop();
     }
 }
