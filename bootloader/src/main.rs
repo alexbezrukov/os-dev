@@ -1,35 +1,35 @@
-//! Приложение прошивки: вывести приглашение, дождаться клавиши и вернуться в OVMF.
+//! Firmware application: print a prompt, wait for a key, and return to OVMF.
 
-// Используем core без автоматического подключения стандартной библиотеки std.
+// Use core without automatically linking the std standard library.
 #![no_std]
-// Приложение начинает прошивка через efi_main; обычный запуск Rust main не нужен.
+// Firmware starts the application at efi_main; the usual Rust main startup is unnecessary.
 #![no_main]
 
-// В этом модуле описано расположение таблиц UEFI и типы вызываемых функций.
+// This module defines UEFI table layouts and the types of the functions we call.
 mod efi;
 
 use core::{mem::size_of, panic::PanicInfo, ptr};
 use efi::{Handle, InputKey, Status, SystemTable, INVALID_PARAMETER, NOT_READY, SUCCESS};
 
-// Только ASCII: числовой код каждого байта можно перенести в один u16.
-// Для произвольного текста UTF-8 такое расширение байтов не подходит.
-// \r возвращает курсор в начало строки, \n переводит его на следующую.
+// ASCII only: each byte's numeric value can be placed in one u16.
+// This byte-widening approach does not work for arbitrary UTF-8 text.
+// \r returns the cursor to the start of the line; \n moves it to the next line.
 const MESSAGE: &[u8] = b"Hello, world!\r\nPress a key to return to firmware.\r\n";
 
-/// Прошивка передаёт дескриптор приложения и адрес системной таблицы UEFI.
-/// Условия вызова: ненулевые указатели должны вести к доступным, выровненным
-/// таблицам и протоколам UEFI. Проверки ниже не доказывают доступность памяти.
-// Сохраняем имя точки входа для компоновщика; efiapi задаёт соглашение вызова UEFI.
+/// Firmware passes the application handle and the UEFI system table address.
+/// Preconditions: non-null pointers must refer to accessible, aligned
+/// UEFI tables and protocols. The checks below do not prove memory accessibility.
+// Preserve the entry point name for the linker; efiapi selects the UEFI calling convention.
 #[no_mangle]
 pub unsafe extern "efiapi" fn efi_main(_handle: Handle, system: *mut SystemTable) -> Status {
-    // Нулевой адрес нельзя разыменовывать, поэтому проверяем его до чтения полей.
+    // A null address cannot be dereferenced, so check it before reading any fields.
     if system.is_null() {
         return INVALID_PARAMETER;
     }
 
-    // Подпись 0x5453595320494249 обозначает системную таблицу: байты "IBI SYST".
-    // Требуем достаточный размер для наших полей и версию интерфейса не ниже 2.0.
-    // 0x20000 содержит 2 в старшей 16-битной половине номера версии и 0 в младшей.
+    // Signature 0x5453595320494249 identifies the system table: the bytes "IBI SYST".
+    // Require enough space for our fields and an interface revision of at least 2.0.
+    // 0x20000 contains 2 in the upper 16 bits of the revision and 0 in the lower half.
     if (*system).header.signature != 0x5453595320494249
         || (*system).header.size < size_of::<SystemTable>() as u32
         || (*system).header.revision < 0x20000
@@ -37,7 +37,7 @@ pub unsafe extern "efiapi" fn efi_main(_handle: Handle, system: *mut SystemTable
         return INVALID_PARAMETER;
     }
 
-    // Объекты интерфейсов принадлежат прошивке; получаем их адреса для вызовов.
+    // The firmware owns the interface objects; get their addresses for calls.
     let input = (*system).input;
     let output = (*system).output;
     let boot = (*system).boot;
@@ -45,78 +45,78 @@ pub unsafe extern "efiapi" fn efi_main(_handle: Handle, system: *mut SystemTable
         return INVALID_PARAMETER;
     }
 
-    // Подпись "BOOTSERV" отличает таблицу загрузочных служб от других таблиц.
-    // Проверяем длину только используемого начала, до SetWatchdogTimer включительно.
+    // The "BOOTSERV" signature distinguishes boot services from other tables.
+    // Check only the prefix we use, through SetWatchdogTimer inclusive.
     if (*boot).header.signature != 0x56524553544f4f42
         || (*boot).header.size < size_of::<efi::BootServices>() as u32
     {
         return INVALID_PARAMETER;
     }
 
-    // Событие создано прошивкой вместе с протоколом; не создаём и не закрываем его.
-    // Массив содержит одно непрозрачное значение, а не копию объекта события.
+    // The firmware created this event with the protocol; do not create or close it.
+    // The array holds one opaque value, not a copy of the event object.
     let mut events = [(*input).wait_for_key];
     if events[0].is_null() {
         return INVALID_PARAMETER;
     }
 
-    // Прошивка ограничивает время загрузочного приложения сторожевым таймером.
-    // Таймаут 0 отключает его, чтобы пользователь мог не спешить с клавишей.
-    // Строку диагностики не передаём: размер 0, адрес null. This не требуется.
+    // The firmware limits boot application runtime with a watchdog timer.
+    // Timeout 0 disables it, so the user need not hurry to press a key.
+    // No diagnostic string: size 0, null address. No This is required.
     let status = ((*boot).watchdog)(0, 0, 0, ptr::null());
     if status != SUCCESS {
         return status;
     }
 
-    // Консоль читает u16 до первого нуля. Дополнительный элемент оставляем нулевым.
+    // The console reads u16 values until the first zero. Leave the extra element zeroed.
     let mut text = [0u16; MESSAGE.len() + 1];
     for (index, byte) in MESSAGE.iter().enumerate() {
-        // Коды ASCII совпадают с кодами нужных нам 16-битных символов UEFI.
+        // ASCII codes match the 16-bit UEFI character codes we need.
         text[index] = *byte as u16;
     }
 
-    // Читаем адрес функции из протокола и передаём ей сам объект консоли (This).
-    // Массив text живёт на нашем стеке до завершения синхронного вызова прошивки.
+    // Read the function address from the protocol and pass the console object itself (This).
+    // The text array lives on our stack until the synchronous firmware call returns.
     let status = ((*output).output_string)(output, text.as_ptr());
     if status != SUCCESS {
-        // Возвращаем исходный код прошивки, в том числе возможное предупреждение.
+        // Return the original firmware status, including a possible warning.
         return status;
     }
 
-    // Прошивка записывает нажатие в наш 4-байтовый объект, не сохраняет его адрес.
-    // Поля пока не выводим: нам достаточно факта успешного чтения любой клавиши.
+    // The firmware writes a keystroke into our 4-byte object; it does not keep its address.
+    // We do not print the fields yet: successfully reading any key is enough.
     let mut key = InputKey {
         scan_code: 0,
         unicode_char: 0,
     };
 
     loop {
-        // Сначала пробуем взять уже накопленную клавишу из очереди консоли.
+        // First try to take an already queued keystroke from the console.
         let status = ((*input).read_key_stroke)(input, &mut key);
         if status != NOT_READY {
-            // SUCCESS завершает приложение; другие статусы возвращаем без подмены.
+            // SUCCESS ends the application; return all other statuses unchanged.
             return status;
         }
 
-        // Очередь пуста: отдаём ожидание прошивке вместо частого опроса из нашего кода.
-        // Индекс относится к массиву events; при успехе здесь возможен только 0.
+        // The queue is empty: let firmware wait instead of polling in our code.
+        // The index refers to the events array; on success it can only be 0 here.
         let mut index = 0;
         let status = ((*boot).wait_for_event)(events.len(), events.as_mut_ptr(), &mut index);
         if status != SUCCESS {
             return status;
         }
-        // Событие не содержит клавишу. После пробуждения читаем очередь ещё раз;
-        // если ReadKeyStroke снова вернёт NOT_READY, повторим ожидание.
+        // The event does not contain the key. Read the queue again after waking;
+        // if ReadKeyStroke returns NOT_READY again, repeat the wait.
     }
 }
 
-// Для no_std предоставляем свой аварийный путь, который не возвращает управление.
-// Не вызываем консоль: паника могла произойти до получения исправных интерфейсов.
+// For no_std, provide our own emergency path that never returns.
+// Do not call the console: the panic may have occurred before valid interfaces were obtained.
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     loop {
-        // PAUSE даёт процессору подсказку о циклическом ожидании, но не выключает его.
-        // Это не задержка на заданное время; после отключения watchdog сбой сам не перезапустит гостя.
+        // PAUSE hints to the processor that this is a spin loop; it does not halt execution.
+        // This is not a timed delay; after disabling the watchdog, a failure will not restart the guest automatically.
         core::hint::spin_loop();
     }
 }
