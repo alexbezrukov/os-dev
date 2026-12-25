@@ -1,41 +1,41 @@
 #!/usr/bin/env bash
 
-# Запускаем виртуальный компьютер для разработки и запуска нашей ОС.
-# Так мы можем наблюдать загрузку, не меняя загрузку основного компьютера.
-# OVMF найдёт приложение из главы 01 на загрузочном FAT-диске.
+# Start a virtual computer for developing and running our OS.
+# This lets us observe booting without changing the host computer's boot process.
+# OVMF will find the chapter 01 application on the bootable FAT disk.
 
-# -e останавливает скрипт при ошибке команды, 
-# -u при обращении к незаданной переменной.
-# pipefail позволяет заметить ошибку любой команды в цепочке с символом |.
+# -e stops the script on a failed command, 
+# -u stops on an unset variable.
+# pipefail detects a failure in any command in a pipeline joined with |.
 set -euo pipefail
 
-# BASH_SOURCE[0] содержит путь к скрипту, dirname берёт каталог из этого пути.
-# Переходим туда, чтобы путь build/ работал из любого каталога.
+# BASH_SOURCE[0] holds the script path; dirname extracts its directory.
+# Move there so the build/ path works from any directory.
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-# Создаём каталог, который QEMU покажет прошивке как загрузочный FAT-диск.
-# build.sh помещает в этот каталог собранное приложение BOOTX64.EFI.
+# Create the directory QEMU will present to the firmware as a bootable FAT disk.
+# build.sh places the compiled BOOTX64.EFI application in this directory.
 mkdir -p build/esp/EFI/BOOT
 
-# Копируем начальные настройки прошивки только при отсутствии рабочей копии.
-# При повторном запуске сохраняем уже изменённые настройки виртуальной машины.
+# Copy the initial firmware settings only if no working copy exists.
+# Preserve the virtual machine's modified settings on subsequent runs.
 if [[ ! -e build/OVMF_VARS_4M.fd ]]; then
     cp /usr/share/OVMF/OVMF_VARS_4M.fd build/OVMF_VARS_4M.fd
 fi
 
-# Запускаем QEMU с одинаковой конфигурацией при каждом вызове ./run.sh.
-# -machine выбирает платформу Q35 и программную эмуляцию TCG.
-# -cpu выбирает модель процессора qemu64; -m выделяет 256 MiB оперативной памяти.
-# -smp задаёт один процессор; -nic none отключает сетевое устройство.
-# Первый -drive подключает исполняемый код OVMF как флеш-память только для чтения.
-# Второй -drive подключает рабочую копию настроек OVMF с возможностью записи.
-# Третий -drive показывает build/esp как FAT-диск через устройство virtio-blk.
-# readonly=on запрещает гостевой машине записывать файлы в этот каталог.
-# -serial stdio соединяет последовательный порт гостя с нашим терминалом.
-# -monitor none отключает консоль управления QEMU в этом терминале.
-# "$@" передаёт QEMU дополнительные аргументы, указанные после ./run.sh.
-# exec заменяет процесс Bash процессом QEMU; скрипт завершается вместе с QEMU.
-# Обратная косая черта в конце строки продолжает одну команду на следующей строке.
+# Start QEMU with the same configuration on every ./run.sh invocation.
+# -machine selects the Q35 platform and TCG software emulation.
+# -cpu selects the qemu64 processor model; -m allocates 256 MiB of RAM.
+# -smp selects one processor; -nic none disables the network device.
+# The first -drive attaches OVMF executable code as read-only flash memory.
+# The second -drive attaches a writable working copy of the OVMF settings.
+# The third -drive presents build/esp as a FAT disk through a virtio-blk device.
+# readonly=on prevents the guest from writing files in this directory.
+# -serial stdio connects the guest's serial port to our terminal.
+# -monitor none disables the QEMU management console in this terminal.
+# "$@" passes any extra arguments supplied after ./run.sh to QEMU.
+# exec replaces the Bash process with QEMU; the script ends when QEMU exits.
+# A trailing backslash continues the same command on the next line.
 exec qemu-system-x86_64 \
     -machine q35,accel=tcg \
     -cpu qemu64 \
