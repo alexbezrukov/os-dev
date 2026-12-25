@@ -33,7 +33,7 @@ Rust 1.94.1 и цели компиляции зафиксированы в `rust
 | Глава и ветка | Результат | Статьи |
 | --- | --- | --- |
 | [00 — Окружение](https://github.com/alexbezrukov/os-dev/tree/00-environment) | Запустить OVMF в QEMU с пустым загрузочным диском. | [EN](https://alexbezrukov.com/en/blog/rust-os-environment) · [RU](https://alexbezrukov.com/blog/gotovim-okruzhenie-dlya-razrabotki-os-na-rust) |
-| [01 — Первое UEFI-приложение](https://github.com/alexbezrukov/os-dev/tree/01-uefi-hello-world) | Вывести текст, подождать пять секунд и вернуться в прошивку. | [EN](https://alexbezrukov.com/en/blog/uefi-hello-world) · [RU](https://alexbezrukov.com/blog/uefi-hello-world) |
+| [01 — Первое UEFI-приложение](https://github.com/alexbezrukov/os-dev/tree/01-uefi-hello-world) | Вывести текст, подождать пять секунд и вернуться в прошивку. | [EN](https://alexbezrukov.com/en/blog/rust-uefi-hello-world) · [RU](https://alexbezrukov.com/blog/uefi-hello-world) |
 | [02 — Клавиатура и события](https://github.com/alexbezrukov/os-dev/tree/02-uefi-keyboard-events) | Дождаться клавиши через событие прошивки. | [EN](https://alexbezrukov.com/en/blog/uefi-keyboard-events) · [RU](https://alexbezrukov.com/blog/uefi-keyboard-events) |
 | [03 — Чтение файла через UEFI](https://github.com/alexbezrukov/os-dev/tree/03-uefi-file-reading) | Прочитать и показать BOOT.CFG с загрузочного тома. | [EN](https://alexbezrukov.com/en/blog/uefi-file-reading) · [RU](https://alexbezrukov.com/blog/uefi-file-reading) |
 | [04 — Сборка ELF-ядра](https://github.com/alexbezrukov/os-dev/tree/04-kernel-elf-build) | Собрать отдельное ELF-ядро и прочитать его байты. | [EN](https://alexbezrukov.com/en/blog/kernel-elf-build) · [RU](https://alexbezrukov.com/blog/kernel-elf-build) |
