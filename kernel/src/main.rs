@@ -1,25 +1,25 @@
-//! Отдельное ядро без служб прошивки; загрузчик пока только читает его ELF-файл.
+//! Separate kernel without firmware services; the bootloader only reads its ELF file for now.
 
-// Для цели без операционной системы доступны core и наши собственные функции.
+// A target without an operating system provides core and our own functions.
 #![no_std]
-// Начало выполнения задаёт linker.ld, стандартного Rust main здесь нет.
+// linker.ld sets the entry point; there is no standard Rust main here.
 #![no_main]
 
 use core::panic::PanicInfo;
 
-// Сохраняем имя символа для ENTRY и помещаем функцию в секцию, которую удержит KEEP.
-// extern "C" у x86_64-unknown-none использует System V ABI, а не UEFI efiapi.
-// Будущий загрузчик должен подготовить память и стек до передачи управления.
+// Keep the symbol name for ENTRY and place the function in the section retained by KEEP.
+// extern "C" on x86_64-unknown-none uses the System V ABI, not UEFI efiapi.
+// The future loader must prepare memory and the stack before transferring control.
 #[no_mangle]
 #[link_section = ".text.kernel_main"]
 pub extern "C" fn kernel_main() -> ! {
     loop {
-        // PAUSE подсказывает процессору, что это ожидание; выполнение не прекращается.
+        // PAUSE tells the processor this is a wait loop; execution does not stop.
         core::hint::spin_loop();
     }
 }
 
-// Без std обработчик паники определяем сами; готового вывода у ядра ещё нет.
+// Without std, we supply a panic handler; the kernel has no output facility yet.
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     loop {
